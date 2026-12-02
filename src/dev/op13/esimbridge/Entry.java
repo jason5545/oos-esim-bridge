@@ -27,7 +27,7 @@ import io.github.libxposed.api.XposedModule;
  *   1. 列表不變灰（綁定列表時讓 l0.a.n() 回 1）
  *   2. 開／關 profile 直接呼叫系統 EuiccManager（後端是目前綁定的 EuiccService，例如 OpenEUICC），
  *      完成廣播沿用原廠的 EUICC_ENABLE/DISABLE_SUBSCRIPTION_COMPLETE，讓頁面照原本方式收尾
- *   3. 「新增 eSIM」一直顯示（原廠就是送標準的 PROVISION_EMBEDDED_SUBSCRIPTION）
+ *   3. 「新增 eSIM」一直顯示；「行動網路」頁的 eSIM 入口照樣出現（isLPAEnabled 當作 true）（原廠就是送標準的 PROVISION_EMBEDDED_SUBSCRIPTION）
  * 不動 GPIO、不動總開關，內建晶片的 profile 照原廠流程。
  *
  * 混淆名稱對照（TeleService 16.30.0，dexdump 核對過）：
@@ -129,7 +129,21 @@ public class Entry extends XposedModule {
             return null;
         });
 
-        // 4. 依總開關更新畫面之後，有可拔 eUICC 就把「新增 eSIM」和列表打開
+        // 4. isLPAEnabled：原廠只認 Google／OPLUS 的 EuiccService，換成 OpenEUICC 就回 false，
+        //    「行動網路」頁的 eSIM 入口跟著消失。有可拔 eUICC 時當作 true。
+        Class<?> euiccDemand = cl.loadClass("com.android.phone.esim.ability.g");
+        hook(euiccDemand.getDeclaredMethod("i")).intercept(chain -> {
+            Object r = chain.proceed();
+            if (Boolean.TRUE.equals(r)) return r;
+            try {
+                if (Detector.hasRemovableEuicc(app())) return Boolean.TRUE;
+            } catch (Throwable t) {
+                log(Log.WARN, TAG, "isLPAEnabled check failed", t);
+            }
+            return r;
+        });
+
+        // 5. 依總開關更新畫面之後，有可拔 eUICC 就把「新增 eSIM」和列表打開
         hook(control.getDeclaredMethod("x")).intercept(chain -> {
             Object r = chain.proceed();
             try {

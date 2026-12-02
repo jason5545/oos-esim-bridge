@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.op13.esimbridge"
-    android:versionCode="1"
-    android:versionName="0.1">
+    android:versionCode="2"
+    android:versionName="0.2">
     <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="36" />
     <application
         android:label="OOS eSIM 橋接"
