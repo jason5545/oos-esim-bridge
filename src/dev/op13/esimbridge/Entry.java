@@ -94,21 +94,34 @@ public class Entry extends XposedModule {
                 BIND_ITEM.set(prev);
             }
         };
-        hook(adapter.getDeclaredMethod("b", holder, int.class)).intercept(bind);
-        hook(adapter.getDeclaredMethod("onBindViewHolder", vh, int.class, List.class)).intercept(bind);
+        Method bindB = adapter.getDeclaredMethod("b", holder, int.class);
+        Method bindBridge = adapter.getDeclaredMethod("onBindViewHolder", vh, int.class);
+        Method bindPart = adapter.getDeclaredMethod("onBindViewHolder", vh, int.class, List.class);
+        hook(bindB).intercept(bind);
+        hook(bindBridge).intercept(bind);
+        hook(bindPart).intercept(bind);
 
         // 2. 這一列在可拔 eUICC 上就不變灰
-        hook(l0a.getDeclaredMethod("n")).intercept(chain -> {
+        Method n = l0a.getDeclaredMethod("n");
+        hook(n).intercept(chain -> {
             Object r = chain.proceed();
             Object it = BIND_ITEM.get();
             if (it == null) return r;
             try {
-                if (Detector.cardForSub(app(), subIdF.getInt(it)) != null) return Integer.valueOf(1);
+                int subId = subIdF.getInt(it);
+                boolean ext = Detector.cardForSub(app(), subId) != null;
+                debugOnce("n:" + subId, "n() subId=" + subId + " stock=" + r + " removableEuicc=" + ext);
+                if (ext) return Integer.valueOf(1);
             } catch (Throwable t) {
                 log(Log.WARN, TAG, "n() check failed", t);
             }
             return r;
         });
+        // ART 可能把 n() 內嵌進綁定方法、把 b() 內嵌進 bridge，hook 會被繞過；呼叫端一律去最佳化
+        for (Method m : new Method[]{bindB, bindBridge, bindPart}) {
+            boolean ok = deoptimize(m);
+            log(Log.INFO, TAG, "deoptimize " + m.getName() + "(" + m.getParameterCount() + ") = " + ok);
+        }
 
         // 3. 列表開關：可拔 eUICC 的 profile 直接走 EuiccManager
         hook(switchCb.getDeclaredMethod("a", boolean.class, item)).intercept(chain -> {
@@ -144,22 +157,28 @@ public class Entry extends XposedModule {
         });
 
         // 5. 依總開關更新畫面之後，有可拔 eUICC 就把「新增 eSIM」和列表打開
-        hook(control.getDeclaredMethod("x")).intercept(chain -> {
+        //    x() 依總開關更新畫面、y() 重新整理列表，兩個都會把列表 Preference 設成 m()==1；
+        //    Preference 停用時會把底下每一列都設成停用，所以兩個之後都要補開。
+        Hooker reopen = chain -> {
             Object r = chain.proceed();
             try {
                 Context ctx = (Context) ctlCtxF.get(chain.getThisObject());
                 if (!Detector.hasRemovableEuicc(ctx)) return r;
                 Object frag = ctlFragF.get(chain.getThisObject());
                 if (frag == null) return r;
-                Object add = field(frag.getClass(), "f").get(frag);
-                if (add != null) call(add, "setVisible", new Class<?>[]{boolean.class}, true);
+                if ("x".equals(chain.getExecutable().getName())) {
+                    Object add = field(frag.getClass(), "f").get(frag);
+                    if (add != null) call(add, "setVisible", new Class<?>[]{boolean.class}, true);
+                }
                 Object list = field(frag.getClass(), "j").get(frag);
                 if (list != null) call(list, "setEnabled", new Class<?>[]{boolean.class}, true);
             } catch (Throwable t) {
-                log(Log.WARN, TAG, "x() post-update failed", t);
+                log(Log.WARN, TAG, chain.getExecutable().getName() + "() post-update failed", t);
             }
             return r;
-        });
+        };
+        hook(control.getDeclaredMethod("x")).intercept(reopen);
+        hook(control.getDeclaredMethod("y")).intercept(reopen);
     }
 
     private void switchProfile(Object frag, boolean open, int subId, Detector.Card card) throws Exception {
@@ -189,6 +208,13 @@ public class Entry extends XposedModule {
     // ---------- 工具 ----------
 
     interface Hooker extends io.github.libxposed.api.XposedInterface.Hooker {
+    }
+
+    private final java.util.Set<String> logged = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+
+    /** 同一個 key 只記一次，避免列表每次重繪都洗日誌。 */
+    void debugOnce(String key, String msg) {
+        if (logged.add(key)) log(Log.INFO, TAG, msg);
     }
 
     static Context app() throws Exception {
