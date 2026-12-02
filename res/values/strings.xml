@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="desc">讓 OOS 的「SIM 和 eSIM 卡設定」直接管理可拔 eSIM 卡（自動偵測卡槽，透過系統 EuiccService／OpenEUICC），不切換內建 eSIM 的 GPIO。</string>
+</resources>
