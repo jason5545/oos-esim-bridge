@@ -44,7 +44,33 @@ OOS 的 eSIM 頁是照「機身有內建 eSIM 晶片，靠 GPIO 把卡槽 2 切�
 
 實測通過：切換 profile、從「新增 eSIM」下載（Saily）、改名、EID 顯示。刪除還沒實測。
 
-**混淆名稱綁定 TeleService 版本。** hook 的類別、欄位、方法名稱（`b3.e`、`za.c`、`l0.a.n()`……）是 TeleService 16.30.0 混淆後的名字，對照表在 `Entry.java` 開頭。系統更新換了 TeleService 之後，名稱很可能會變，模組會找不到方法而不生效（不會讓電話服務閃退，原廠頁面照舊）。要用 `dexdump` 重新核對再改。
+## 支援的 TeleService 版本
+
+hook 的類別、欄位、方法是 TeleService（`com.android.phone`）混淆後的名字，每個系統大版本都會變。對照表在 `Names.java`，模組載入時逐份試，所有項目都對得上的那份才採用，日誌會寫 `using name table: ...`。
+
+| OxygenOS | TeleService | 狀態 |
+|---|---|---|
+| 16.0.10.600 | 16.30.0 | 手機上實測 |
+| 17.0.0.102 | 17.7.10 | 從韌體的 TeleService 用 dexdump 核對過名稱（30 項全對上），還沒上機 |
+
+都對不上時模組什麼都不掛，原廠頁面照舊，不會讓電話服務閃退。
+
+### 新版本怎麼對名稱
+
+從韌體解出 `system_ext/priv-app/TeleService/TeleService.apk`，用 jadx 反編譯，靠原廠留下的日誌字串找到每一項，再用 `dexdump` 確認真實名稱和簽章（jadx 會改掉部分名稱）：
+
+| 項目 | 找法 |
+|---|---|
+| profile 列表 adapter、綁定方法 | 字串 `ProfileListAdapter  onBindViewHolder` |
+| profile item、總開關狀態方法 | adapter 綁定方法裡讀的 item 類別，和回傳 `Integer` 的 static 方法 |
+| 列表開關回呼 | `onSwitchClick  open=`（`esim.settings.n.a`） |
+| 依總開關更新畫面、重整列表 | `changeEnableEsimSwitch type:3`、`refreshEsimList()`（`EsimSettingsControl`） |
+| 進度框、編輯模式、右側文字 | 上面兩個方法裡呼叫的 fragment 方法；關進度框是 `dismissProcessDialog:` |
+| isLPAEnabled | `isLPAEnabled: `（`esim.ability.g`） |
+| 刪除任務 | `delete_task`（`esim.ability.c`） |
+| 「SIM 卡」區列表、SIM 列、SIM 列開關 | `addDefaultSimInfo subId=`（`esim.ability.b`），`mSimInfoAdapter navigateToSiminfoActivity` 旁邊呼叫的 `esim.settings.o.a` |
+
+找齊後在 `Names.java` 加一份，放進 `TABLES`。
 
 ## 安裝
 
@@ -93,7 +119,8 @@ adb shell su -c 'service call oplus_telephony_ext 26 i32 0'
 
 ## 檔案
 
-- `src/dev/op13/esimbridge/Entry.java`：全部的 hook，開頭有混淆名稱對照。
+- `src/dev/op13/esimbridge/Entry.java`：全部的 hook。
+- `src/dev/op13/esimbridge/Names.java`：TeleService 混淆名稱對照表（16、17）。
 - `meta/META-INF/xposed/`：libxposed 的 `module.prop`、`scope.list`、`java_init.list`。
 - `AndroidManifest.xml`、`res/`：模組名稱和說明。
 - `build.sh`：編譯腳本。

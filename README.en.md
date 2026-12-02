@@ -44,7 +44,33 @@ Switching, downloading, and deleting all reuse the stock completion broadcasts, 
 
 Tested and working: switching profiles, downloading from "Add eSIM" (Saily), renaming, EID display. Deleting has not been tested yet.
 
-**Obfuscated names are tied to the TeleService version.** The hooked classes, fields, and methods (`b3.e`, `za.c`, `l0.a.n()`, ...) are TeleService 16.30.0's obfuscated names. The mapping is at the top of `Entry.java`. When a system update ships a new TeleService, these names will likely change and the module will fail to find them and do nothing. It won't crash the phone service, and the stock page keeps working. Re-check the names with `dexdump` and update them.
+## Supported TeleService versions
+
+The hooked classes, fields, and methods are TeleService's (`com.android.phone`) obfuscated names, and they change with every major system version. The name tables live in `Names.java`. On load the module tries each table and uses the first one where every entry resolves. The log says `using name table: ...`.
+
+| OxygenOS | TeleService | Status |
+|---|---|---|
+| 16.0.10.600 | 16.30.0 | Tested on the phone |
+| 17.0.0.102 | 17.7.10 | Names checked with dexdump against the firmware's TeleService (all 30 entries match), not yet run on a phone |
+
+If no table matches, the module hooks nothing and the stock page keeps working. It won't crash the phone service.
+
+### Mapping a new version
+
+Extract `system_ext/priv-app/TeleService/TeleService.apk` from the firmware, decompile it with jadx, locate each entry by the log strings OPLUS left in the code, then confirm the real names and signatures with `dexdump` (jadx renames some of them):
+
+| Entry | How to find it |
+|---|---|
+| Profile list adapter and bind method | String `ProfileListAdapter  onBindViewHolder` |
+| Profile item, master-switch state method | The item class read in the adapter's bind method, and the static method returning `Integer` |
+| List switch callback | `onSwitchClick  open=` (`esim.settings.n.a`) |
+| Refresh-by-master-switch, refresh list | `changeEnableEsimSwitch type:3`, `refreshEsimList()` (`EsimSettingsControl`) |
+| Progress dialog, edit mode, category action text | The fragment methods called from the two methods above; dismissing the progress dialog logs `dismissProcessDialog:` |
+| isLPAEnabled | `isLPAEnabled: ` (`esim.ability.g`) |
+| Delete task | `delete_task` (`esim.ability.c`) |
+| "SIM cards" list, SIM row, SIM row switch | `addDefaultSimInfo subId=` (`esim.ability.b`), and `esim.settings.o.a` called next to `mSimInfoAdapter navigateToSiminfoActivity` |
+
+Once everything is found, add a table to `Names.java` and put it in `TABLES`.
 
 ## Install
 
@@ -93,7 +119,8 @@ No Gradle. You need the Android SDK (build-tools 37.0.0, platform android-36) an
 
 ## Files
 
-- `src/dev/op13/esimbridge/Entry.java`: all hooks, with the obfuscated-name mapping at the top.
+- `src/dev/op13/esimbridge/Entry.java`: all hooks.
+- `src/dev/op13/esimbridge/Names.java`: TeleService obfuscated-name tables (16, 17).
 - `meta/META-INF/xposed/`: libxposed `module.prop`, `scope.list`, `java_init.list`.
 - `AndroidManifest.xml`, `res/`: module name and description.
 - `build.sh`: build script.

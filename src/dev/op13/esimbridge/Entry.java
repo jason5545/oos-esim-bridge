@@ -19,24 +19,14 @@ import java.util.List;
 import io.github.libxposed.api.XposedModule;
 
 /**
- * 讓 OOS（OxygenOS 16 / TeleService 16.30.0）的「SIM 和 eSIM 卡設定」直接管理可拔 eSIM 卡。
+ * 讓 OxygenOS 的「SIM 和 eSIM 卡設定」（TeleService）直接管理可拔 eSIM 卡。
  *
  * 原廠頁面假設 eSIM 是「卡槽 2 經 GPIO 切到機身內建晶片」，總開關關著時 profile 全部變灰，
- * 切換 profile 也會先走 GPIO 流程。這個模組自動偵測哪張卡是可拔 eUICC（UiccCardInfo
- * isEuicc && isRemovable），只對那張卡上的 profile：
- *   1. 列表不變灰（綁定列表時讓 l0.a.n() 回 1）
- *   2. 開／關 profile 直接呼叫系統 EuiccManager（後端是目前綁定的 EuiccService，例如 OpenEUICC），
- *      完成廣播沿用原廠的 EUICC_ENABLE/DISABLE_SUBSCRIPTION_COMPLETE，讓頁面照原本方式收尾
- *   3. 「新增 eSIM」一直顯示；「行動網路」頁的 eSIM 入口照樣出現（isLPAEnabled 當作 true）（原廠就是送標準的 PROVISION_EMBEDDED_SUBSCRIPTION）
- * 不動 GPIO、不動總開關，內建晶片的 profile 照原廠流程。
+ * 切換、刪除也都綁在 GPIO 流程上。這個模組自動偵測哪張卡是可拔 eUICC（UiccCardInfo
+ * isEuicc && isRemovable），只對那張卡上的 profile 改走系統標準的 EuiccManager，
+ * 完成廣播沿用原廠的 EUICC_*_COMPLETE，讓頁面照原本方式收尾。不動 GPIO，內建晶片的 profile 照原廠流程。
  *
- * 混淆名稱對照（TeleService 16.30.0，dexdump 核對過）：
- *   b3.e            profile 列表 adapter；欄位 c = ArrayList&lt;za.c&gt;；b(b3.d,int) 綁定
- *   za.c            列表項目；欄位 b = subId (int)
- *   l0.a.n()        回傳 eSIM 總開關狀態（GPIO），列表用它決定是否變灰
- *   esim.settings.n a(boolean open, za.c) 列表開關被按下
- *   EsimSettingsActivity$a  頁面 fragment；Y(int) 顯示進度框、S() 關進度框、f = 新增 eSIM、j = 列表
- *   EsimSettingsControl     x() 依總開關更新畫面；欄位 a = Context、f = fragment
+ * TeleService 的混淆名稱在 Names.java，依版本自動選對照表。
  */
 public class Entry extends XposedModule {
     static final String TAG = "EsimBridge";
@@ -123,26 +113,24 @@ public class Entry extends XposedModule {
         log(Log.INFO, TAG, "OpenEUICC hooks installed: " + target.getName());
     }
 
-    private void install(ClassLoader cl) throws Throwable {
-        Class<?> adapter = cl.loadClass("b3.e");
-        Class<?> holder = cl.loadClass("b3.d");
-        Class<?> vh = cl.loadClass("androidx.recyclerview.widget.a2");
-        Class<?> item = cl.loadClass("za.c");
-        Class<?> switchCb = cl.loadClass("com.android.phone.esim.settings.n");
-        Class<?> control = cl.loadClass("com.android.phone.esim.settings.EsimSettingsControl");
-        Class<?> l0a = cl.loadClass("l0.a");
+    /** 目前採用的對照表；fixEditTitle、switchProfile 會用到。 */
+    private Names.Resolved R;
 
-        final Field listF = field(adapter, "c");
-        final Field subIdF = field(item, "b");
-        final Field cbFragF = field(switchCb, "a");
-        final Field ctlCtxF = field(control, "a");
-        final Field ctlFragF = field(control, "f");
+    private void install(ClassLoader cl) throws Throwable {
+        StringBuilder why = new StringBuilder();
+        final Names.Resolved r = Names.resolve(cl, why);
+        if (r == null) {
+            log(Log.ERROR, TAG, "no name table matches this TeleService, page stays stock:\n" + why);
+            return;
+        }
+        R = r;
+        log(Log.INFO, TAG, "using name table: " + r.label);
 
         // 1. 綁定列表時記住目前這一列
         Hooker bind = chain -> {
             Object prev = BIND_ITEM.get();
             try {
-                List<?> list = (List<?>) listF.get(chain.getThisObject());
+                List<?> list = (List<?>) r.adapterList.get(chain.getThisObject());
                 int pos = (Integer) chain.getArg(1);
                 BIND_ITEM.set(list != null && pos >= 0 && pos < list.size() ? list.get(pos) : null);
             } catch (Throwable t) {
@@ -154,124 +142,107 @@ public class Entry extends XposedModule {
                 BIND_ITEM.set(prev);
             }
         };
-        Method bindB = adapter.getDeclaredMethod("b", holder, int.class);
-        Method bindBridge = adapter.getDeclaredMethod("onBindViewHolder", vh, int.class);
-        Method bindPart = adapter.getDeclaredMethod("onBindViewHolder", vh, int.class, List.class);
-        hook(bindB).intercept(bind);
-        hook(bindBridge).intercept(bind);
-        hook(bindPart).intercept(bind);
+        hook(r.bindHolder).intercept(bind);
+        hook(r.bindBridge).intercept(bind);
+        hook(r.bindPart).intercept(bind);
 
-        // 2. 這一列在可拔 eUICC 上就不變灰
-        Method n = l0a.getDeclaredMethod("n");
-        hook(n).intercept(chain -> {
-            Object r = chain.proceed();
+        // 2. 這一列在可拔 eUICC 上就不變灰（綁定時讓總開關狀態回 1）
+        hook(r.gpioMethod).intercept(chain -> {
+            Object res = chain.proceed();
             Object it = BIND_ITEM.get();
-            if (it == null) return r;
+            if (it == null) return res;
             try {
-                int subId = subIdF.getInt(it);
+                int subId = r.itemSubId.getInt(it);
                 boolean ext = Detector.cardForSub(app(), subId) != null;
-                debugOnce("n:" + subId, "n() subId=" + subId + " stock=" + r + " removableEuicc=" + ext);
+                debugOnce("n:" + subId, "gpio() subId=" + subId + " stock=" + res + " removableEuicc=" + ext);
                 if (ext) return Integer.valueOf(1);
             } catch (Throwable t) {
-                log(Log.WARN, TAG, "n() check failed", t);
+                log(Log.WARN, TAG, "gpio() check failed", t);
             }
-            return r;
+            return res;
         });
-        // ART 可能把 n() 內嵌進綁定方法、把 b() 內嵌進 bridge，hook 會被繞過；呼叫端一律去最佳化
-        for (Method m : new Method[]{bindB, bindBridge, bindPart}) {
+        // ART 可能把總開關判斷內嵌進綁定方法、把綁定內嵌進 bridge，hook 會被繞過；呼叫端一律去最佳化
+        for (Method m : new Method[]{r.bindHolder, r.bindBridge, r.bindPart}) {
             boolean ok = deoptimize(m);
             log(Log.INFO, TAG, "deoptimize " + m.getName() + "(" + m.getParameterCount() + ") = " + ok);
         }
 
         // 3. 列表開關：可拔 eUICC 的 profile 直接走 EuiccManager
-        hook(switchCb.getDeclaredMethod("a", boolean.class, item)).intercept(chain -> {
+        hook(r.switchCbMethod).intercept(chain -> {
             boolean open = (Boolean) chain.getArg(0);
             Object it = chain.getArg(1);
             int subId;
             Detector.Card card;
             try {
-                subId = subIdF.getInt(it);
+                subId = r.itemSubId.getInt(it);
                 card = Detector.cardForSub(app(), subId);
             } catch (Throwable t) {
                 log(Log.WARN, TAG, "switch check failed, fall back to stock", t);
                 return chain.proceed();
             }
             if (card == null) return chain.proceed();
-            Object frag = cbFragF.get(chain.getThisObject());
-            switchProfile(frag, open, subId, card);
+            switchProfile(r.switchCbFrag.get(chain.getThisObject()), open, subId, card);
             return null;
         });
 
-        // 4. isLPAEnabled：原廠只認 Google／OPLUS 的 EuiccService，換成 OpenEUICC 就回 false，
+        // 4. isLPAEnabled：原廠只認 Google／OPLUS 的 EuiccService，換成其他 LPA（例如 OpenEUICC）就回 false，
         //    「行動網路」頁的 eSIM 入口跟著消失。有可拔 eUICC 時當作 true。
-        Class<?> euiccDemand = cl.loadClass("com.android.phone.esim.ability.g");
-        hook(euiccDemand.getDeclaredMethod("i")).intercept(chain -> {
-            Object r = chain.proceed();
-            if (Boolean.TRUE.equals(r)) return r;
+        hook(r.isLpaEnabled).intercept(chain -> {
+            Object res = chain.proceed();
+            if (Boolean.TRUE.equals(res)) return res;
             try {
                 if (Detector.hasRemovableEuicc(app())) return Boolean.TRUE;
             } catch (Throwable t) {
                 log(Log.WARN, TAG, "isLPAEnabled check failed", t);
             }
-            return r;
+            return res;
         });
 
-        // 5. 依總開關更新畫面之後，有可拔 eUICC 就把「新增 eSIM」和列表打開
-        //    x() 依總開關更新畫面、y() 重新整理列表，兩個都會把列表 Preference 設成 m()==1；
-        //    Preference 停用時會把底下每一列都設成停用，所以兩個之後都要補開。
-        Hooker reopen = chain -> {
-            Object r = chain.proceed();
+        // 5. 依總開關更新畫面（ctlRefreshSwitch）、重整列表（ctlRefreshList）之後：
+        //    兩個都會把列表 Preference 設成「總開關開著才啟用」，停用時底下每一列都變灰，要補開；
+        //    更新畫面時另外打開「新增 eSIM」、沒有內建晶片時藏起總開關；兩個之後都補回「編輯／取消」。
+        Hooker afterRefresh = chain -> {
+            Object res = chain.proceed();
             try {
-                Context ctx = (Context) ctlCtxF.get(chain.getThisObject());
-                if (!Detector.hasRemovableEuicc(ctx)) return r;
-                Object frag = ctlFragF.get(chain.getThisObject());
-                if (frag == null) return r;
-                if ("x".equals(chain.getExecutable().getName())) {
-                    Object add = field(frag.getClass(), "f").get(frag);
+                Context ctx = (Context) r.ctlCtx.get(chain.getThisObject());
+                if (!Detector.hasRemovableEuicc(ctx)) return res;
+                Object frag = r.ctlFrag.get(chain.getThisObject());
+                if (frag == null) return res;
+                if (chain.getExecutable().equals(r.ctlRefreshSwitch)) {
+                    Object add = r.fragAdd.get(frag);
                     if (add != null) call(add, "setVisible", new Class<?>[]{boolean.class}, true);
                     // 沒有內建晶片時藏起總開關（它只會把卡槽 2 切到不存在的晶片）。
                     // GPIO 目前是 1 時不藏，留著讓人關回來。
-                    Object master = field(frag.getClass(), "e").get(frag);
+                    Object master = r.fragMaster.get(frag);
                     if (master != null && Detector.noInternalChip() && gpioStatus() == 0) {
                         call(master, "setVisible", new Class<?>[]{boolean.class}, false);
                         debugOnce("hideMaster", "eSIM master switch hidden (no internal chip EID, gpio=0)");
                     }
                 }
-                Object list = field(frag.getClass(), "j").get(frag);
+                Object list = r.fragList.get(frag);
                 if (list != null) call(list, "setEnabled", new Class<?>[]{boolean.class}, true);
+                fixEditTitle(frag);
             } catch (Throwable t) {
                 log(Log.WARN, TAG, chain.getExecutable().getName() + "() post-update failed", t);
             }
-            return r;
+            return res;
         };
-        hook(control.getDeclaredMethod("x")).intercept(reopen);
-        hook(control.getDeclaredMethod("y")).intercept(reopen);
+        hook(r.ctlRefreshSwitch).intercept(afterRefresh);
+        hook(r.ctlRefreshList).intercept(afterRefresh);
 
-        // 8. 編輯模式：原廠只在總開關開著時顯示「編輯／取消」。點它走 frag.Q(!edit)，本身沒檢查總開關，
-        //    所以只要在 Q()、x()、y() 之後把文字補回來，進出編輯模式、刪除圖示都照原廠。
-        Class<?> fragCls = cl.loadClass("com.android.phone.esim.settings.EsimSettingsActivity$a");
-        hook(fragCls.getDeclaredMethod("Q", boolean.class)).intercept(chain -> {
-            Object r = chain.proceed();
+        // 6. 編輯模式：原廠只在總開關開著時顯示「編輯／取消」。點它走 fragSetEdit(!edit)，本身沒檢查總開關，
+        //    所以只要在進出編輯模式、更新畫面之後把文字補回來，刪除圖示都照原廠。
+        hook(r.fragSetEdit).intercept(chain -> {
+            Object res = chain.proceed();
             fixEditTitle(chain.getThisObject());
-            return r;
+            return res;
         });
-        Hooker editTitleAfterRefresh = chain -> {
-            Object r = chain.proceed();
-            try {
-                fixEditTitle(ctlFragF.get(chain.getThisObject()));
-            } catch (Throwable ignored) {
-            }
-            return r;
-        };
-        hook(control.getDeclaredMethod("x")).intercept(editTitleAfterRefresh);
-        hook(control.getDeclaredMethod("y")).intercept(editTitleAfterRefresh);
 
-        // 9. 刪除：原廠流程是 確認框 → 進度框 → ability.c.k(subId) 啟動刪除任務 → 任務結束後 q() 關進度框並重整。
+        // 7. 刪除：原廠流程是 確認框 → 進度框 → taskDelete(subId) 啟動刪除任務 → 任務結束後關進度框並重整。
         //    原廠任務在總開關關著（GPIO 0）時什麼都不做。可拔卡上的 profile 改成：
         //    EuiccManager.createForCardId(card).deleteSubscription，完成廣播沿用原廠的 EUICC_DELETE_SUBSCRIPTION_COMPLETE
-        //    （頁面照原廠顯示成功或失敗），在背景執行緒等完成廣播再回去，q() 收尾的時機跟原廠一樣。
-        Class<?> taskImpl = cl.loadClass("com.android.phone.esim.ability.c");
-        hook(taskImpl.getDeclaredMethod("k", int.class)).intercept(chain -> {
+        //    （頁面照原廠顯示成功或失敗），在背景執行緒等完成廣播再回去，收尾的時機跟原廠一樣。
+        hook(r.taskDelete).intercept(chain -> {
             int subId = (Integer) chain.getArg(0);
             Detector.Card card;
             try {
@@ -284,60 +255,46 @@ public class Entry extends XposedModule {
             return null;
         });
 
-        // 6. 上面「SIM 卡」區：原廠只列實體卡，卡槽裡是可拔 eUICC 的 profile 時顯示「無 SIM 卡」。
-        //    b.n(Context) 產生這個列表（za.d：a=卡槽、b=號碼、c=SimStatus、d=subId、e=名稱），
-        //    把 NOT_INSERTED 的卡槽換成該卡槽目前啟用的 eSIM profile。
-        Class<?> simData = cl.loadClass("com.android.phone.esim.ability.b");
-        Class<?> simRow = cl.loadClass("za.d");
-        Class<?> simStatus = cl.loadClass("com.module_decoupling.esim.SimStatus");
-        final Field rowSlotF = field(simRow, "a");
-        final Field rowStatusF = field(simRow, "c");
-        final Object stEnabled = field(simStatus, "a").get(null);   // INSERTED_AND_ENABLED
-        final Object stAbsent = field(simStatus, "c").get(null);    // NOT_INSERTED
-        final java.lang.reflect.Constructor<?> rowCtor = simRow.getDeclaredConstructor(
-                Integer.class, int.class, CharSequence.class, String.class, simStatus);
-        rowCtor.setAccessible(true);
-        hook(simData.getDeclaredMethod("n", Context.class)).intercept(chain -> {
-            Object r = chain.proceed();
+        // 8. 上面「SIM 卡」區：原廠只列實體卡，卡槽裡是可拔 eUICC 的 profile 時顯示「無 SIM 卡」。
+        //    simList(Context) 產生這個列表，把 NOT_INSERTED 的卡槽換成該卡槽目前啟用的 eSIM profile。
+        hook(r.simList).intercept(chain -> {
+            Object res = chain.proceed();
             try {
                 @SuppressWarnings("unchecked")
-                List<Object> rows = (List<Object>) r;
-                if (rows == null) return r;
+                List<Object> rows = (List<Object>) res;
+                if (rows == null) return res;
                 Context ctx = app();
                 for (int i = 0; i < rows.size(); i++) {
                     Object row = rows.get(i);
-                    if (rowStatusF.get(row) != stAbsent) continue;
-                    int slot = rowSlotF.getInt(row);
+                    if (r.rowStatus.get(row) != r.stAbsent) continue;
+                    int slot = r.rowSlot.getInt(row);
                     SubscriptionInfo si = Detector.activeRemovableEsimOnSlot(ctx, slot);
                     if (si == null) continue;
-                    rows.set(i, rowCtor.newInstance(si.getSubscriptionId(), slot, si.getDisplayName(),
-                            si.getNumber(), stEnabled));
+                    rows.set(i, r.rowCtor.newInstance(si.getSubscriptionId(), slot, si.getDisplayName(),
+                            si.getNumber(), r.stEnabled));
                     debugOnce("slot:" + slot + ":" + si.getSubscriptionId(),
                             "SIM list slot " + slot + " -> eSIM subId=" + si.getSubscriptionId());
                 }
             } catch (Throwable t) {
                 log(Log.WARN, TAG, "SIM list patch failed", t);
             }
-            return r;
+            return res;
         });
 
-        // 7. 那一列的開關（原廠是停用實體卡）：換成停用這個 eSIM profile，跟下面 eSIM 列表關掉一樣
-        Class<?> simCb = cl.loadClass("com.android.phone.esim.settings.o");
-        final Field simCbFragF = field(simCb, "a");
-        final Field rowSubIdF = field(simRow, "d");
-        hook(simCb.getDeclaredMethod("a", simRow)).intercept(chain -> {
+        // 9. 那一列的開關（原廠是停用實體卡）：換成停用這個 eSIM profile，跟下面 eSIM 列表關掉一樣
+        hook(r.simCbMethod).intercept(chain -> {
             Object row = chain.getArg(0);
             int subId;
             Detector.Card card;
             try {
-                subId = rowSubIdF.getInt(row);
+                subId = r.rowSubId.getInt(row);
                 card = Detector.cardForSub(app(), subId);
             } catch (Throwable t) {
                 return chain.proceed();
             }
             if (card == null) return chain.proceed();
-            boolean enabledNow = rowStatusF.get(row) == stEnabled;
-            switchProfile(simCbFragF.get(chain.getThisObject()), !enabledNow, subId, card);
+            boolean enabledNow = r.rowStatus.get(row) == r.stEnabled;
+            switchProfile(r.simCbFrag.get(chain.getThisObject()), !enabledNow, subId, card);
             return null;
         });
     }
@@ -346,19 +303,20 @@ public class Entry extends XposedModule {
 
     /** 有可拔 eUICC、列表不空時，把「編輯／取消」補回來（原廠只在總開關開著時顯示）。 */
     void fixEditTitle(Object frag) {
-        if (frag == null) return;
+        Names.Resolved r = R;
+        if (frag == null || r == null) return;
         try {
             Context ctx = app();
             if (!Detector.hasRemovableEuicc(ctx)) return;
-            Object adapter = field(frag.getClass(), "k").get(frag);
+            Object adapter = r.fragAdapter.get(frag);
             if (adapter == null) return;
-            List<?> list = (List<?>) field(adapter.getClass(), "c").get(adapter);
+            List<?> list = (List<?>) r.adapterList.get(adapter);
             if (list == null || list.isEmpty()) return;
-            boolean editing = field(adapter.getClass(), "e").getBoolean(adapter);
+            boolean editing = r.adapterEdit.getBoolean(adapter);
             int res = ctx.getResources().getIdentifier(editing ? "esim_cancel" : "esim_edit", "string", PHONE);
-            Object cat = field(frag.getClass(), "i").get(frag);
+            Object cat = r.fragEditCat.get(frag);
             if (cat == null || res == 0) return;
-            call(cat, "m", new Class<?>[]{String.class}, ctx.getString(res));
+            r.categorySetText.invoke(cat, ctx.getString(res));
         } catch (Throwable t) {
             log(Log.WARN, TAG, "fixEditTitle failed", t);
         }
@@ -409,7 +367,7 @@ public class Entry extends XposedModule {
         try {
             int res = ctx.getResources().getIdentifier(
                     open ? "sim_enabler_enabling" : "sim_enabler_disabling", "string", PHONE);
-            if (frag != null && res != 0) call(frag, "Y", new Class<?>[]{int.class}, res);
+            if (frag != null && res != 0) R.fragShowProgress.invoke(frag, res);
 
             EuiccManager em = ctx.getSystemService(EuiccManager.class).createForCardId(card.cardId);
             Intent done = new Intent(open ? ACT_ENABLE : ACT_DISABLE).setPackage(PHONE);
@@ -419,7 +377,7 @@ public class Entry extends XposedModule {
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "switchToSubscription failed", t);
             try {
-                if (frag != null) call(frag, "S", new Class<?>[0]);
+                if (frag != null) R.fragDismissProgress.invoke(frag);
             } catch (Throwable ignored) {
             }
             Toast.makeText(ctx, "eSIM 切換失敗：" + t.getClass().getSimpleName(), Toast.LENGTH_LONG).show();
