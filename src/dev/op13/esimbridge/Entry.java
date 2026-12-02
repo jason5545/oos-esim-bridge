@@ -229,6 +229,13 @@ public class Entry extends XposedModule {
                 if ("x".equals(chain.getExecutable().getName())) {
                     Object add = field(frag.getClass(), "f").get(frag);
                     if (add != null) call(add, "setVisible", new Class<?>[]{boolean.class}, true);
+                    // 沒有內建晶片時藏起總開關（它只會把卡槽 2 切到不存在的晶片）。
+                    // GPIO 目前是 1 時不藏，留著讓人關回來。
+                    Object master = field(frag.getClass(), "e").get(frag);
+                    if (master != null && Detector.noInternalChip() && gpioStatus() == 0) {
+                        call(master, "setVisible", new Class<?>[]{boolean.class}, false);
+                        debugOnce("hideMaster", "eSIM master switch hidden (no internal chip EID, gpio=0)");
+                    }
                 }
                 Object list = field(frag.getClass(), "j").get(frag);
                 if (list != null) call(list, "setEnabled", new Class<?>[]{boolean.class}, true);
@@ -334,6 +341,24 @@ public class Entry extends XposedModule {
         if (logged.add(key)) log(Log.INFO, TAG, msg);
     }
 
+    static String sysprop(String key) {
+        try {
+            Class<?> sp = Class.forName("android.os.SystemProperties");
+            return (String) sp.getMethod("get", String.class, String.class).invoke(null, key, "");
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /** 內建 eSIM 的 GPIO 狀態；讀不到回 -1。 */
+    static int gpioStatus() {
+        try {
+            return Integer.parseInt(sysprop("persist.vendor.oplus.radio.esim.gpio.status").trim());
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
     static Context app() throws Exception {
         Class<?> at = Class.forName("android.app.ActivityThread");
         return (Context) at.getMethod("currentApplication").invoke(null);
@@ -418,6 +443,15 @@ public class Entry extends XposedModule {
                 }
             }
             return null;
+        }
+
+        /**
+         * 判斷機身有沒有內建 eSIM 晶片：OPLUS 在 GPIO 切到內建晶片、讀到 EID 時會把它存進
+         * reserve 分區（engineer data 1000144/1000145），開機時讀回 persist.sys.oplus.radio.esim.eid。
+         * 這個值是空的，代表從來沒讀到過內建晶片（PJZ110 硬體沒有）。
+         */
+        static boolean noInternalChip() {
+            return sysprop("persist.sys.oplus.radio.esim.eid").trim().isEmpty();
         }
 
         static synchronized boolean hasRemovableEuicc(Context ctx) {
