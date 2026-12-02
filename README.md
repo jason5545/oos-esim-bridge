@@ -2,7 +2,7 @@
 
 正體中文 | [English](README.en.md)
 
-讓 OxygenOS 原廠的「SIM 和 eSIM 卡設定」直接管理插在實體卡槽裡的可拔 eSIM 卡（removable eUICC，例如 9eSIM 這類卡）。
+讓 OxygenOS 16 原廠的「SIM 和 eSIM 卡設定」直接管理插在實體卡槽裡的可拔 eSIM 卡（removable eUICC，例如 9eSIM 這類卡）。
 
 LSPosed 模組，libxposed API 102，作用域 `com.android.phone`。後端用系統原廠的 eSIM 管理員（Google `com.google.android.euicc`），不需要 OpenEUICC。
 
@@ -48,10 +48,10 @@ OOS 的 eSIM 頁是照「機身有內建 eSIM 晶片，靠 GPIO 把卡槽 2 切�
 
 hook 的類別、欄位、方法是 TeleService（`com.android.phone`）混淆後的名字，每個系統大版本都會變。對照表在 `Names.java`，模組載入時逐份試，所有項目都對得上的那份才採用，日誌會寫 `using name table: ...`。
 
-| OxygenOS | TeleService | 狀態 |
+| 系統版本 | TeleService | 狀態 |
 |---|---|---|
-| 16.0.10.600 | 16.30.0 | 手機上實測 |
-| 17.0.0.102 | 17.7.10 | 從韌體的 TeleService 用 dexdump 核對過名稱（30 項全對上），還沒上機 |
+| OxygenOS 16.0.10.600 | 16.30.0 | 手機上實測 |
+| ColorOS 17.0.0.102 | 17.7.10 | 從韌體的 TeleService 用 dexdump 核對過名稱（30 項全對上），還沒上機 |
 
 都對不上時模組什麼都不掛，原廠頁面照舊，不會讓電話服務閃退。
 

@@ -106,7 +106,7 @@ final class Names {
         a.simCbFrag = "a";
         V16 = a;
 
-        // OxygenOS 17.0.0.102，TeleService 17.7.10
+        // ColorOS 17.0.0.102，TeleService 17.7.10
         Names b = new Names("TeleService 17.7.10");
         b.adapter = "w2.d";
         b.holder = "w2.c";

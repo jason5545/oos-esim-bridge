@@ -2,7 +2,7 @@
 
 [正體中文](README.md) | English
 
-Lets OxygenOS's stock **SIM & eSIM settings** page manage a removable eSIM card (removable eUICC, e.g. 9eSIM-style cards) sitting in a physical SIM slot.
+Lets OxygenOS 16's stock **SIM & eSIM settings** page manage a removable eSIM card (removable eUICC, e.g. 9eSIM-style cards) sitting in a physical SIM slot.
 
 An LSPosed module using libxposed API 102, scoped to `com.android.phone`. The backend is the system's stock eSIM manager (Google `com.google.android.euicc`). OpenEUICC is not required.
 
@@ -48,10 +48,10 @@ Tested and working: switching profiles, downloading from "Add eSIM" (Saily), ren
 
 The hooked classes, fields, and methods are TeleService's (`com.android.phone`) obfuscated names, and they change with every major system version. The name tables live in `Names.java`. On load the module tries each table and uses the first one where every entry resolves. The log says `using name table: ...`.
 
-| OxygenOS | TeleService | Status |
+| System version | TeleService | Status |
 |---|---|---|
-| 16.0.10.600 | 16.30.0 | Tested on the phone |
-| 17.0.0.102 | 17.7.10 | Names checked with dexdump against the firmware's TeleService (all 30 entries match), not yet run on a phone |
+| OxygenOS 16.0.10.600 | 16.30.0 | Tested on the phone |
+| ColorOS 17.0.0.102 | 17.7.10 | Names checked with dexdump against the firmware's TeleService (all 30 entries match), not yet run on a phone |
 
 If no table matches, the module hooks nothing and the stock page keeps working. It won't crash the phone service.
 
