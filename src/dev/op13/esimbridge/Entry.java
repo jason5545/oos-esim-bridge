@@ -247,6 +247,43 @@ public class Entry extends XposedModule {
         hook(control.getDeclaredMethod("x")).intercept(reopen);
         hook(control.getDeclaredMethod("y")).intercept(reopen);
 
+        // 8. 編輯模式：原廠只在總開關開著時顯示「編輯／取消」。點它走 frag.Q(!edit)，本身沒檢查總開關，
+        //    所以只要在 Q()、x()、y() 之後把文字補回來，進出編輯模式、刪除圖示都照原廠。
+        Class<?> fragCls = cl.loadClass("com.android.phone.esim.settings.EsimSettingsActivity$a");
+        hook(fragCls.getDeclaredMethod("Q", boolean.class)).intercept(chain -> {
+            Object r = chain.proceed();
+            fixEditTitle(chain.getThisObject());
+            return r;
+        });
+        Hooker editTitleAfterRefresh = chain -> {
+            Object r = chain.proceed();
+            try {
+                fixEditTitle(ctlFragF.get(chain.getThisObject()));
+            } catch (Throwable ignored) {
+            }
+            return r;
+        };
+        hook(control.getDeclaredMethod("x")).intercept(editTitleAfterRefresh);
+        hook(control.getDeclaredMethod("y")).intercept(editTitleAfterRefresh);
+
+        // 9. 刪除：原廠流程是 確認框 → 進度框 → ability.c.k(subId) 啟動刪除任務 → 任務結束後 q() 關進度框並重整。
+        //    原廠任務在總開關關著（GPIO 0）時什麼都不做。可拔卡上的 profile 改成：
+        //    EuiccManager.createForCardId(card).deleteSubscription，完成廣播沿用原廠的 EUICC_DELETE_SUBSCRIPTION_COMPLETE
+        //    （頁面照原廠顯示成功或失敗），在背景執行緒等完成廣播再回去，q() 收尾的時機跟原廠一樣。
+        Class<?> taskImpl = cl.loadClass("com.android.phone.esim.ability.c");
+        hook(taskImpl.getDeclaredMethod("k", int.class)).intercept(chain -> {
+            int subId = (Integer) chain.getArg(0);
+            Detector.Card card;
+            try {
+                card = Detector.cardForSub(app(), subId);
+            } catch (Throwable t) {
+                return chain.proceed();
+            }
+            if (card == null) return chain.proceed();
+            deleteProfile(subId, card);
+            return null;
+        });
+
         // 6. 上面「SIM 卡」區：原廠只列實體卡，卡槽裡是可拔 eUICC 的 profile 時顯示「無 SIM 卡」。
         //    b.n(Context) 產生這個列表（za.d：a=卡槽、b=號碼、c=SimStatus、d=subId、e=名稱），
         //    把 NOT_INSERTED 的卡槽換成該卡槽目前啟用的 eSIM profile。
@@ -303,6 +340,67 @@ public class Entry extends XposedModule {
             switchProfile(simCbFragF.get(chain.getThisObject()), !enabledNow, subId, card);
             return null;
         });
+    }
+
+    static final String ACT_DELETE = "oplus.intent.action.EUICC_DELETE_SUBSCRIPTION_COMPLETE";
+
+    /** 有可拔 eUICC、列表不空時，把「編輯／取消」補回來（原廠只在總開關開著時顯示）。 */
+    void fixEditTitle(Object frag) {
+        if (frag == null) return;
+        try {
+            Context ctx = app();
+            if (!Detector.hasRemovableEuicc(ctx)) return;
+            Object adapter = field(frag.getClass(), "k").get(frag);
+            if (adapter == null) return;
+            List<?> list = (List<?>) field(adapter.getClass(), "c").get(adapter);
+            if (list == null || list.isEmpty()) return;
+            boolean editing = field(adapter.getClass(), "e").getBoolean(adapter);
+            int res = ctx.getResources().getIdentifier(editing ? "esim_cancel" : "esim_edit", "string", PHONE);
+            Object cat = field(frag.getClass(), "i").get(frag);
+            if (cat == null || res == 0) return;
+            call(cat, "m", new Class<?>[]{String.class}, ctx.getString(res));
+        } catch (Throwable t) {
+            log(Log.WARN, TAG, "fixEditTitle failed", t);
+        }
+    }
+
+    /**
+     * 刪除可拔卡上的 profile。完成廣播直接用原廠頁面在聽的 EUICC_DELETE_SUBSCRIPTION_COMPLETE，
+     * 另外自己也聽同一個廣播，在背景執行緒等它（最多 90 秒），讓原廠的 q() 在刪完之後才關進度框。
+     */
+    private void deleteProfile(int subId, Detector.Card card) throws Exception {
+        Context ctx = app();
+        log(Log.INFO, TAG, "delete subId=" + subId + " card=" + card);
+        final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        final int[] code = {Integer.MIN_VALUE};
+        android.content.BroadcastReceiver waiter = new android.content.BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, Intent intent) {
+                code[0] = getResultCode();
+                done.countDown();
+            }
+        };
+        boolean background = android.os.Looper.myLooper() != android.os.Looper.getMainLooper();
+        if (background) {
+            ctx.registerReceiver(waiter, new android.content.IntentFilter(ACT_DELETE), Context.RECEIVER_NOT_EXPORTED);
+        }
+        try {
+            EuiccManager em = ctx.getSystemService(EuiccManager.class).createForCardId(card.cardId);
+            Intent intent = new Intent(ACT_DELETE).setPackage(PHONE);
+            em.deleteSubscription(subId, PendingIntent.getBroadcast(ctx, 0, intent, PI_FLAGS));
+            if (background) {
+                boolean ok = done.await(90, java.util.concurrent.TimeUnit.SECONDS);
+                log(Log.INFO, TAG, "delete subId=" + subId + (ok ? " result=" + code[0] : " timed out"));
+            }
+        } finally {
+            if (background) {
+                try {
+                    ctx.unregisterReceiver(waiter);
+                } catch (Throwable ignored) {
+                }
+            }
+            Detector.invalidate();
+        }
     }
 
     private void switchProfile(Object frag, boolean open, int subId, Detector.Card card) throws Exception {
