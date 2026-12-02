@@ -51,16 +51,76 @@ public class Entry extends XposedModule {
 
     // ---------- 進入點 ----------
 
+    static final String OPENEUICC = "im.angry.openeuicc";
+
     @Override
     public void onPackageReady(PackageReadyParam param) {
-        if (installed || !PHONE.equals(param.getPackageName())) return;
-        installed = true;
-        try {
-            install(param.getClassLoader());
-            log(Log.INFO, TAG, "hooks installed");
-        } catch (Throwable t) {
-            log(Log.ERROR, TAG, "install failed, page stays stock", t);
+        if (installed) return;
+        String pkg = param.getPackageName();
+        if (PHONE.equals(pkg)) {
+            installed = true;
+            try {
+                install(param.getClassLoader());
+                log(Log.INFO, TAG, "hooks installed");
+            } catch (Throwable t) {
+                log(Log.ERROR, TAG, "install failed, page stays stock", t);
+            }
+        } else if (OPENEUICC.equals(pkg)) {
+            installed = true;
+            try {
+                installOpenEuicc(param.getClassLoader());
+            } catch (Throwable t) {
+                log(Log.ERROR, TAG, "OpenEUICC hook failed", t);
+            }
         }
+    }
+
+    /**
+     * OpenEUICC 的 shouldIgnoreSlot：只要系統回報有「不可拔的 eUICC」（這支手機 GPIO 切換的內建晶片），
+     * 就略過所有可拔卡，系統經 EuiccService 對可拔卡的請求全部回 RESULT_FIRST_USER。
+     * 改成：只略過不是 eUICC 的卡槽。已安裝版本（908bde3-priv）經 R8 混淆，方法是
+     * OpenEuiccService 裡 static boolean (OpenEuiccService, int)，用簽章找，不寫死名稱。
+     */
+    private void installOpenEuicc(ClassLoader cl) throws Throwable {
+        Class<?> svc = cl.loadClass("im.angry.openeuicc.service.OpenEuiccService");
+        Method target = null;
+        for (Method m : svc.getDeclaredMethods()) {
+            Class<?>[] p = m.getParameterTypes();
+            if (java.lang.reflect.Modifier.isStatic(m.getModifiers()) && m.getReturnType() == boolean.class
+                    && p.length == 2 && p[0] == svc && p[1] == int.class) {
+                if (target != null) throw new IllegalStateException("shouldIgnoreSlot ambiguous");
+                target = m;
+            }
+        }
+        if (target == null) throw new NoSuchMethodException("shouldIgnoreSlot not found");
+        hook(target).intercept(chain -> {
+            Object stock = chain.proceed();
+            try {
+                Context ctx = (Context) chain.getArg(0);
+                int slot = (Integer) chain.getArg(1);
+                boolean euicc = false;
+                List<UiccCardInfo> cards = ctx.getSystemService(TelephonyManager.class).getUiccCardsInfo();
+                if (cards != null) for (UiccCardInfo c : cards) {
+                    if (c.getPhysicalSlotIndex() == slot && c.isEuicc()) { euicc = true; break; }
+                }
+                boolean ignore = !euicc;
+                debugOnce("ignore:" + slot + ":" + stock + ":" + ignore,
+                        "OpenEUICC shouldIgnoreSlot(" + slot + ") stock=" + stock + " -> " + ignore);
+                return ignore;
+            } catch (Throwable t) {
+                log(Log.WARN, TAG, "shouldIgnoreSlot override failed", t);
+                return stock;
+            }
+        });
+        // 908bde3-priv 裡呼叫它的協程 lambda；找不到就算了（只是怕被內嵌）
+        for (String c : new String[]{"n6.a0", "n6.b0", "n6.e0", "n6.f0"}) {
+            try {
+                Method q = cl.loadClass(c).getDeclaredMethod("q", Object.class);
+                deoptimize(q);
+            } catch (Throwable ignored) {
+            }
+        }
+        log(Log.INFO, TAG, "OpenEUICC hooks installed: " + target.getName());
     }
 
     private void install(ClassLoader cl) throws Throwable {
@@ -321,6 +381,7 @@ public class Entry extends XposedModule {
         }
 
         private static long stamp;
+        private static boolean cardsLogged;
         private static List<UiccCardInfo> cards;
         private static List<SubscriptionInfo> subs;
 
@@ -336,6 +397,14 @@ public class Entry extends XposedModule {
             cards = tm.getUiccCardsInfo();
             subs = allSubs(sm);
             stamp = now;
+            if (!cardsLogged && cards != null) {
+                cardsLogged = true;
+                StringBuilder sb = new StringBuilder("UiccCardsInfo:");
+                for (UiccCardInfo c : cards)
+                    sb.append(" [slot=").append(c.getPhysicalSlotIndex()).append(" cardId=").append(c.getCardId())
+                            .append(" euicc=").append(c.isEuicc()).append(" removable=").append(c.isRemovable()).append(']');
+                Log.i(TAG, sb.toString());
+            }
         }
 
         /** getAvailableSubscriptionInfoList 是 @SystemApi，SDK 編譯不到，用反射（com.android.phone 有權限）。 */
