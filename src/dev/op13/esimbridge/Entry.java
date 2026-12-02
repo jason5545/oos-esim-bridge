@@ -179,6 +179,63 @@ public class Entry extends XposedModule {
         };
         hook(control.getDeclaredMethod("x")).intercept(reopen);
         hook(control.getDeclaredMethod("y")).intercept(reopen);
+
+        // 6. 上面「SIM 卡」區：原廠只列實體卡，卡槽裡是可拔 eUICC 的 profile 時顯示「無 SIM 卡」。
+        //    b.n(Context) 產生這個列表（za.d：a=卡槽、b=號碼、c=SimStatus、d=subId、e=名稱），
+        //    把 NOT_INSERTED 的卡槽換成該卡槽目前啟用的 eSIM profile。
+        Class<?> simData = cl.loadClass("com.android.phone.esim.ability.b");
+        Class<?> simRow = cl.loadClass("za.d");
+        Class<?> simStatus = cl.loadClass("com.module_decoupling.esim.SimStatus");
+        final Field rowSlotF = field(simRow, "a");
+        final Field rowStatusF = field(simRow, "c");
+        final Object stEnabled = field(simStatus, "a").get(null);   // INSERTED_AND_ENABLED
+        final Object stAbsent = field(simStatus, "c").get(null);    // NOT_INSERTED
+        final java.lang.reflect.Constructor<?> rowCtor = simRow.getDeclaredConstructor(
+                Integer.class, int.class, CharSequence.class, String.class, simStatus);
+        rowCtor.setAccessible(true);
+        hook(simData.getDeclaredMethod("n", Context.class)).intercept(chain -> {
+            Object r = chain.proceed();
+            try {
+                @SuppressWarnings("unchecked")
+                List<Object> rows = (List<Object>) r;
+                if (rows == null) return r;
+                Context ctx = app();
+                for (int i = 0; i < rows.size(); i++) {
+                    Object row = rows.get(i);
+                    if (rowStatusF.get(row) != stAbsent) continue;
+                    int slot = rowSlotF.getInt(row);
+                    SubscriptionInfo si = Detector.activeRemovableEsimOnSlot(ctx, slot);
+                    if (si == null) continue;
+                    rows.set(i, rowCtor.newInstance(si.getSubscriptionId(), slot, si.getDisplayName(),
+                            si.getNumber(), stEnabled));
+                    debugOnce("slot:" + slot + ":" + si.getSubscriptionId(),
+                            "SIM list slot " + slot + " -> eSIM subId=" + si.getSubscriptionId());
+                }
+            } catch (Throwable t) {
+                log(Log.WARN, TAG, "SIM list patch failed", t);
+            }
+            return r;
+        });
+
+        // 7. 那一列的開關（原廠是停用實體卡）：換成停用這個 eSIM profile，跟下面 eSIM 列表關掉一樣
+        Class<?> simCb = cl.loadClass("com.android.phone.esim.settings.o");
+        final Field simCbFragF = field(simCb, "a");
+        final Field rowSubIdF = field(simRow, "d");
+        hook(simCb.getDeclaredMethod("a", simRow)).intercept(chain -> {
+            Object row = chain.getArg(0);
+            int subId;
+            Detector.Card card;
+            try {
+                subId = rowSubIdF.getInt(row);
+                card = Detector.cardForSub(app(), subId);
+            } catch (Throwable t) {
+                return chain.proceed();
+            }
+            if (card == null) return chain.proceed();
+            boolean enabledNow = rowStatusF.get(row) == stEnabled;
+            switchProfile(simCbFragF.get(chain.getThisObject()), !enabledNow, subId, card);
+            return null;
+        });
     }
 
     private void switchProfile(Object frag, boolean open, int subId, Detector.Card card) throws Exception {
@@ -299,6 +356,17 @@ public class Entry extends XposedModule {
             if (cards == null) return false;
             for (UiccCardInfo c : cards) if (c.isEuicc() && c.isRemovable()) return true;
             return false;
+        }
+
+        /** 這個實體卡槽裡、可拔 eUICC 上目前啟用的 profile。 */
+        static synchronized SubscriptionInfo activeRemovableEsimOnSlot(Context ctx, int slot) {
+            refresh(ctx);
+            if (subs == null) return null;
+            for (SubscriptionInfo s : subs) {
+                if (s.getSimSlotIndex() != slot || !s.isEmbedded()) continue;
+                if (cardForSub(ctx, s.getSubscriptionId()) != null) return s;
+            }
+            return null;
         }
 
         static synchronized Card cardForSub(Context ctx, int subId) {
