@@ -1,5 +1,7 @@
 # OOS eSIM Bridge
 
+正體中文 | [English](README.en.md)
+
 讓 OxygenOS 原廠的「SIM 和 eSIM 卡設定」直接管理插在實體卡槽裡的可拔 eSIM 卡（removable eUICC，例如 9eSIM 這類卡）。
 
 LSPosed 模組，libxposed API 102，作用域 `com.android.phone`。後端用系統原廠的 eSIM 管理員（Google `com.google.android.euicc`），不需要 OpenEUICC。
