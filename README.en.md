@@ -42,7 +42,7 @@ Switching, downloading, and deleting all reuse the stock completion broadcasts, 
 | Root | KernelSU |
 | Removable eSIM card | SGP.22 2.2.2, BPP 2.3.1 |
 
-Tested and working: switching profiles, downloading from "Add eSIM" (Saily), renaming, EID display. Deleting has not been tested yet.
+Tested and working: switching profiles, downloading from "Add eSIM" (Saily), downloading by scanning a carrier QR code (Taiwan Mobile's SUCI-capable 5G SA eSIM; 5G SA works after the swap), renaming, EID display. Deleting has not been tested yet.
 
 ## Supported TeleService versions
 
