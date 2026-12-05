@@ -42,7 +42,7 @@ OOS 的 eSIM 頁是照「機身有內建 eSIM 晶片，靠 GPIO 把卡槽 2 切�
 | Root | KernelSU |
 | 可拔 eSIM 卡 | SGP.22 2.2.2、BPP 2.3.1 |
 
-實測通過：切換 profile、從「新增 eSIM」下載（Saily）、掃電信商給的 QR code 下載（台灣大哥大支援 SUCI 的 5G SA eSIM，換卡後 5G SA 正常）、改名、EID 顯示。刪除還沒實測。
+實測通過：切換 profile、從「新增 eSIM」下載（Saily）、掃電信商給的 QR code 下載（台灣大哥大支援 SUCI 的 5G SA eSIM，換卡後 5G SA 正常）、改名、EID 顯示、編輯模式裡的刪除（刪掉換卡後失效的舊 profile）。
 
 ## 支援的 TeleService 版本
 
